@@ -1,14 +1,25 @@
 import { type ReactNode, useEffect, useState } from 'react'
-import { supabase } from '@/supabase'
+import { openedFromRecoveryLink, supabase } from '@/supabase'
 import { AuthContext, type AuthState } from './useAuth'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<AuthState>({ session: null, isLoading: true })
+  const [state, setState] = useState<AuthState>({
+    session: null,
+    isLoading: true,
+    isRecovering: openedFromRecoveryLink,
+  })
 
   useEffect(() => {
     // onAuthStateChange also fires INITIAL_SESSION, so it covers the first load.
-    const { data } = supabase.auth.onAuthStateChange((_event, session) =>
-      setState({ session, isLoading: false }),
+    // Recovery ends once the new password is saved (USER_UPDATED) or on sign-out.
+    const { data } = supabase.auth.onAuthStateChange((event, session) =>
+      setState((previous) => ({
+        session,
+        isLoading: false,
+        isRecovering:
+          event === 'PASSWORD_RECOVERY' ||
+          (previous.isRecovering && event !== 'USER_UPDATED' && event !== 'SIGNED_OUT'),
+      })),
     )
     return () => data.subscription.unsubscribe()
   }, [])

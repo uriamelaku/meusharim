@@ -7,14 +7,16 @@ import { BudgetPage } from '@/pages/BudgetPage'
 import { OverviewPage } from '@/pages/OverviewPage'
 import { ReportsPage } from '@/pages/ReportsPage'
 import { HelpPage } from '@/pages/HelpPage'
+import { NewPasswordPage } from '@/pages/NewPasswordPage'
 import { SettingsPage } from '@/pages/SettingsPage'
 import { TransactionsPage } from '@/pages/TransactionsPage'
 
 function App() {
-  const { session, isLoading } = useAuth()
+  const { session, isLoading, isRecovering } = useAuth()
 
   if (isLoading) return <LoadingState className="min-h-dvh" />
   if (!session) return <AuthPage />
+  if (isRecovering) return <NewPasswordPage />
 
   return (
     <Routes>

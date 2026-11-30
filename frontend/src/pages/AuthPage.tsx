@@ -1,6 +1,5 @@
-import type { AuthError } from '@supabase/supabase-js'
 import { AlertCircle, Eye, EyeOff, Loader2, MailCheck, Users } from 'lucide-react'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { RingsMark, Wordmark } from '@/components/RingsMark'
 import { LanguageToggle } from '@/components/LanguageToggle'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -9,12 +8,17 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { hasPendingInvitation } from '@/household/pendingInvitation'
+import {
+  describeError,
+  FAILED,
+  MIN_PASSWORD_LENGTH,
+  validateNewPassword,
+} from '@/auth/authMessages'
 import { tr } from '@/lib/i18n'
-import { supabase } from '@/supabase'
+import { openedFromFailedAuthLink, supabase } from '@/supabase'
 
 type Mode = 'signIn' | 'signUp'
 
-const MIN_PASSWORD_LENGTH = 8
 // The same loose check browsers apply to type="email"; Supabase has the final word.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -23,36 +27,8 @@ const TAGLINE = tr({
   en: 'Your shared budget, in one place.',
 })
 
-const FAILED = tr({
-  he: 'הפעולה לא הצליחה. בדקו את החיבור ונסו שוב.',
-  en: 'Something went wrong. Check your connection and try again.',
-})
-
-const errorMessages: Record<string, string> = tr({
-  he: {
-    invalid_credentials: 'המייל או הסיסמה שגויים.',
-    email_not_confirmed: 'צריך לאשר את המייל לפני ההתחברות. כדאי לבדוק את תיבת הדואר.',
-    user_already_exists: 'כבר יש חשבון עם המייל הזה. אפשר פשוט להתחבר.',
-    weak_password: 'הסיסמה חלשה מדי. צריך סיסמה ארוכה יותר.',
-    over_email_send_rate_limit: 'נשלחו יותר מדי מיילים. אפשר לנסות שוב מאוחר יותר.',
-    over_request_rate_limit: 'יותר מדי ניסיונות. אפשר לנסות שוב בעוד כמה דקות.',
-  },
-  en: {
-    invalid_credentials: 'Incorrect email or password.',
-    email_not_confirmed: 'Please confirm your email before signing in. Check your inbox.',
-    user_already_exists: 'There is already an account with this email. You can just sign in.',
-    weak_password: 'This password is too weak. Please choose a longer one.',
-    over_email_send_rate_limit: 'Too many emails were sent. Please try again later.',
-    over_request_rate_limit: 'Too many attempts. Please try again in a few minutes.',
-  },
-})
-
-function describeError(error: AuthError): string {
-  return (error.code && errorMessages[error.code]) || FAILED
-}
-
-export function AuthPage() {
-  const invited = hasPendingInvitation()
+/** The sign-in screen frame: brand panel on desktop and a centered card. */
+export function AuthLayout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[1.1fr_1fr]">
       <BrandPanel />
@@ -63,37 +39,67 @@ export function AuthPage() {
           <p className="font-heading text-xl text-muted-foreground">{TAGLINE}</p>
         </div>
         <div className="w-full max-w-sm rounded-3xl border bg-card p-6 shadow-xl shadow-primary/5 sm:p-8">
-          {invited && (
-            <Alert className="mb-5 border-brass/40 bg-accent text-accent-foreground">
-              <Users aria-hidden />
-              <AlertDescription className="text-accent-foreground">
-                {tr({
-                  he: 'הוזמנת להצטרף לבית משותף. כדי להמשיך, צריך להירשם או להתחבר.',
-                  en: "You've been invited to join a shared household. To continue, sign up or sign in.",
-                })}
-              </AlertDescription>
-            </Alert>
-          )}
-          {/* Someone opening an invitation link most likely has no account yet. */}
-          <Tabs defaultValue={invited ? 'signUp' : 'signIn'}>
-            <TabsList className="h-11 w-full rounded-xl">
-              <TabsTrigger value="signIn" className="rounded-lg text-base">
-                {tr({ he: 'התחברות', en: 'Sign in' })}
-              </TabsTrigger>
-              <TabsTrigger value="signUp" className="rounded-lg text-base">
-                {tr({ he: 'הרשמה', en: 'Sign up' })}
-              </TabsTrigger>
-            </TabsList>
-            <TabsContent value="signIn" className="pt-4">
-              <CredentialsForm mode="signIn" />
-            </TabsContent>
-            <TabsContent value="signUp" className="pt-4">
-              <CredentialsForm mode="signUp" />
-            </TabsContent>
-          </Tabs>
+          {children}
         </div>
       </main>
     </div>
+  )
+}
+
+export function AuthPage() {
+  const invited = hasPendingInvitation()
+  // Set while the "forgot password" form is open, prefilled with the typed email.
+  const [resetEmail, setResetEmail] = useState<string | null>(null)
+
+  if (resetEmail !== null) {
+    return (
+      <AuthLayout>
+        <ForgotPasswordForm initialEmail={resetEmail} onBack={() => setResetEmail(null)} />
+      </AuthLayout>
+    )
+  }
+
+  return (
+    <AuthLayout>
+      {openedFromFailedAuthLink && (
+        <FormAlert
+          kind="error"
+          message={tr({
+            he: 'הקישור מהמייל כבר לא תקף. אפשר לבקש קישור חדש.',
+            en: 'The link from the email is no longer valid. You can request a new one.',
+          })}
+          className="mb-5"
+        />
+      )}
+      {invited && (
+        <Alert className="mb-5 border-brass/40 bg-accent text-accent-foreground">
+          <Users aria-hidden />
+          <AlertDescription className="text-accent-foreground">
+            {tr({
+              he: 'הוזמנת להצטרף לבית משותף. כדי להמשיך, צריך להירשם או להתחבר.',
+              en: "You've been invited to join a shared household. To continue, sign up or sign in.",
+            })}
+          </AlertDescription>
+        </Alert>
+      )}
+      {/* Someone opening an invitation link most likely has no account yet. */}
+      <Tabs defaultValue={invited ? 'signUp' : 'signIn'}>
+        <TabsList className="h-11 w-full rounded-xl">
+          <TabsTrigger value="signIn" className="rounded-lg text-base">
+            {tr({ he: 'התחברות', en: 'Sign in' })}
+          </TabsTrigger>
+          <TabsTrigger value="signUp" className="rounded-lg text-base">
+            {tr({ he: 'הרשמה', en: 'Sign up' })}
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="signIn" className="pt-4">
+          <CredentialsForm mode="signIn" onForgotPassword={setResetEmail} />
+        </TabsContent>
+        <TabsContent value="signUp" className="pt-4">
+          <CredentialsForm mode="signUp" />
+        </TabsContent>
+      </Tabs>
+    </AuthLayout>
   )
 }
 
@@ -123,32 +129,34 @@ function BrandPanel() {
   )
 }
 
-function CredentialsForm({ mode }: { mode: Mode }) {
+function validateEmail(email: string): string | undefined {
+  if (!email) return tr({ he: 'צריך למלא מייל.', en: 'Please enter your email.' })
+  if (!EMAIL_PATTERN.test(email))
+    return tr({ he: 'כתובת המייל לא תקינה.', en: 'This email address is invalid.' })
+  return undefined
+}
+
+function CredentialsForm({
+  mode,
+  onForgotPassword,
+}: {
+  mode: Mode
+  onForgotPassword?: (email: string) => void
+}) {
   const isSignIn = mode === 'signIn'
-  const fieldId = useId()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState(false)
   const trimmedEmail = email.trim()
-  const emailError = !trimmedEmail
-    ? tr({ he: 'צריך למלא מייל.', en: 'Please enter your email.' })
-    : !EMAIL_PATTERN.test(trimmedEmail)
-      ? tr({ he: 'כתובת המייל לא תקינה.', en: 'This email address is invalid.' })
+  const emailError = validateEmail(trimmedEmail)
+  const passwordError = !isSignIn
+    ? validateNewPassword(password)
+    : !password
+      ? tr({ he: 'צריך למלא סיסמה.', en: 'Please enter your password.' })
       : undefined
-  const passwordError = !password
-    ? tr({ he: 'צריך למלא סיסמה.', en: 'Please enter your password.' })
-    : !isSignIn && password.length < MIN_PASSWORD_LENGTH
-      ? tr({
-          he: `הסיסמה צריכה להכיל לפחות ${MIN_PASSWORD_LENGTH} תווים.`,
-          en: `The password must have at least ${MIN_PASSWORD_LENGTH} characters.`,
-        })
-      : undefined
-  const showEmailError = submitted ? emailError : undefined
-  const showPasswordError = submitted ? passwordError : undefined
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -187,91 +195,27 @@ function CredentialsForm({ mode }: { mode: Mode }) {
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
+      <EmailField value={email} onChange={setEmail} error={submitted ? emailError : undefined} />
       <div className="flex flex-col gap-2">
-        <Label htmlFor={`${fieldId}-email`}>{tr({ he: 'מייל', en: 'Email' })}</Label>
-        <Input
-          id={`${fieldId}-email`}
-          type="email"
-          inputMode="email"
-          dir="ltr"
-          autoComplete="email"
-          placeholder="name@example.com"
-          required
-          aria-invalid={showEmailError ? true : undefined}
-          aria-describedby={showEmailError ? `${fieldId}-email-error` : undefined}
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
+        <PasswordField
+          isNew={!isSignIn}
+          value={password}
+          onChange={setPassword}
+          error={submitted ? passwordError : undefined}
         />
-        {showEmailError && (
-          <p id={`${fieldId}-email-error`} role="alert" className="text-sm text-destructive">
-            {showEmailError}
-          </p>
-        )}
-      </div>
-
-      <div className="flex flex-col gap-2">
-        <Label htmlFor={`${fieldId}-password`}>{tr({ he: 'סיסמה', en: 'Password' })}</Label>
-        <div className="relative">
-          <Input
-            id={`${fieldId}-password`}
-            type={showPassword ? 'text' : 'password'}
-            dir="ltr"
-            autoComplete={isSignIn ? 'current-password' : 'new-password'}
-            minLength={MIN_PASSWORD_LENGTH}
-            required
-            aria-invalid={showPasswordError ? true : undefined}
-            aria-describedby={
-              showPasswordError || !isSignIn ? `${fieldId}-password-hint` : undefined
-            }
-            className="pe-12"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
+        {onForgotPassword && (
           <button
             type="button"
-            onClick={() => setShowPassword((shown) => !shown)}
-            aria-label={
-              showPassword
-                ? tr({ he: 'הסתרת הסיסמה', en: 'Hide password' })
-                : tr({ he: 'הצגת הסיסמה', en: 'Show password' })
-            }
-            aria-pressed={showPassword}
-            className="absolute inset-y-0 end-0 flex w-11 items-center justify-center rounded-e-xl text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            onClick={() => onForgotPassword(trimmedEmail)}
+            className="self-start rounded text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
-            {showPassword ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
+            {tr({ he: 'שכחתי סיסמה', en: 'Forgot password?' })}
           </button>
-        </div>
-        {showPasswordError ? (
-          <p id={`${fieldId}-password-hint`} role="alert" className="text-sm text-destructive">
-            {showPasswordError}
-          </p>
-        ) : (
-          !isSignIn && (
-            <p id={`${fieldId}-password-hint`} className="text-sm text-muted-foreground">
-              {tr({
-                he: `לפחות ${MIN_PASSWORD_LENGTH} תווים.`,
-                en: `At least ${MIN_PASSWORD_LENGTH} characters.`,
-              })}
-            </p>
-          )
         )}
       </div>
-
-      {error && (
-        <Alert variant="destructive">
-          <AlertCircle aria-hidden />
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-      {notice && (
-        <Alert role="status">
-          <MailCheck aria-hidden />
-          <AlertDescription>{notice}</AlertDescription>
-        </Alert>
-      )}
-
-      <Button type="submit" size="lg" className="w-full" disabled={submitting}>
-        {submitting && <Loader2 className="animate-spin" aria-hidden />}
+      {error && <FormAlert kind="error" message={error} />}
+      {notice && <FormAlert kind="notice" message={notice} />}
+      <SubmitButton submitting={submitting}>
         {isSignIn
           ? submitting
             ? tr({ he: 'מתחברים…', en: 'Signing in…' })
@@ -279,7 +223,206 @@ function CredentialsForm({ mode }: { mode: Mode }) {
           : submitting
             ? tr({ he: 'יוצרים חשבון…', en: 'Creating account…' })
             : tr({ he: 'יצירת חשבון', en: 'Create account' })}
+      </SubmitButton>
+    </form>
+  )
+}
+
+function ForgotPasswordForm({ initialEmail, onBack }: { initialEmail: string; onBack: () => void }) {
+  const [email, setEmail] = useState(initialEmail)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [sent, setSent] = useState(false)
+  const trimmedEmail = email.trim()
+  const emailError = validateEmail(trimmedEmail)
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    setSubmitted(true)
+    if (emailError) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      // The link signs the user in and fires PASSWORD_RECOVERY, which opens the new password screen.
+      const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: window.location.origin,
+      })
+      if (error) setError(describeError(error))
+      else setSent(true)
+    } catch {
+      setError(FAILED)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
+      <div className="flex flex-col gap-1.5">
+        <h2 className="font-heading text-2xl font-semibold">
+          {tr({ he: 'איפוס סיסמה', en: 'Reset password' })}
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          {tr({
+            he: 'נשלח קישור למייל, ודרכו אפשר לבחור סיסמה חדשה.',
+            en: "We'll email you a link for choosing a new password.",
+          })}
+        </p>
+      </div>
+      <EmailField value={email} onChange={setEmail} error={submitted ? emailError : undefined} />
+      {error && <FormAlert kind="error" message={error} />}
+      {/* Supabase does not reveal whether an account exists, so neither do we. */}
+      {sent && (
+        <FormAlert
+          kind="notice"
+          message={tr({
+            he: 'אם יש חשבון עם המייל הזה, שלחנו אליו קישור לאיפוס הסיסמה. כדאי לבדוק גם בספאם.',
+            en: "If there's an account with this email, we've sent it a password reset link. Check your spam folder too.",
+          })}
+        />
+      )}
+      <SubmitButton submitting={submitting}>
+        {submitting
+          ? tr({ he: 'שולחים…', en: 'Sending…' })
+          : sent
+            ? tr({ he: 'שליחה חוזרת', en: 'Send again' })
+            : tr({ he: 'שליחת קישור', en: 'Send link' })}
+      </SubmitButton>
+      <Button type="button" variant="ghost" onClick={onBack}>
+        {tr({ he: 'חזרה להתחברות', en: 'Back to sign in' })}
       </Button>
     </form>
+  )
+}
+
+function EmailField({
+  value,
+  onChange,
+  error,
+}: {
+  value: string
+  onChange: (value: string) => void
+  error?: string
+}) {
+  const fieldId = useId()
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor={fieldId}>{tr({ he: 'מייל', en: 'Email' })}</Label>
+      <Input
+        id={fieldId}
+        type="email"
+        inputMode="email"
+        dir="ltr"
+        autoComplete="email"
+        placeholder="name@example.com"
+        required
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${fieldId}-error` : undefined}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {error && (
+        <p id={`${fieldId}-error`} role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** A password input with a show/hide toggle. `isNew` marks a password being chosen. */
+export function PasswordField({
+  isNew,
+  value,
+  onChange,
+  error,
+  label = tr({ he: 'סיסמה', en: 'Password' }),
+}: {
+  isNew: boolean
+  value: string
+  onChange: (value: string) => void
+  error?: string
+  label?: string
+}) {
+  const fieldId = useId()
+  const [shown, setShown] = useState(false)
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor={fieldId}>{label}</Label>
+      <div className="relative">
+        <Input
+          id={fieldId}
+          type={shown ? 'text' : 'password'}
+          dir="ltr"
+          autoComplete={isNew ? 'new-password' : 'current-password'}
+          minLength={isNew ? MIN_PASSWORD_LENGTH : undefined}
+          required
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error || isNew ? `${fieldId}-hint` : undefined}
+          className="pe-12"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <button
+          type="button"
+          onClick={() => setShown((current) => !current)}
+          aria-label={
+            shown
+              ? tr({ he: 'הסתרת הסיסמה', en: 'Hide password' })
+              : tr({ he: 'הצגת הסיסמה', en: 'Show password' })
+          }
+          aria-pressed={shown}
+          className="absolute inset-y-0 end-0 flex w-11 items-center justify-center rounded-e-xl text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          {shown ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
+        </button>
+      </div>
+      {error ? (
+        <p id={`${fieldId}-hint`} role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : (
+        isNew && (
+          <p id={`${fieldId}-hint`} className="text-sm text-muted-foreground">
+            {tr({
+              he: `לפחות ${MIN_PASSWORD_LENGTH} תווים.`,
+              en: `At least ${MIN_PASSWORD_LENGTH} characters.`,
+            })}
+          </p>
+        )
+      )}
+    </div>
+  )
+}
+
+export function FormAlert({
+  kind,
+  message,
+  className,
+}: {
+  kind: 'error' | 'notice'
+  message: string
+  className?: string
+}) {
+  return kind === 'error' ? (
+    <Alert variant="destructive" className={className}>
+      <AlertCircle aria-hidden />
+      <AlertDescription>{message}</AlertDescription>
+    </Alert>
+  ) : (
+    <Alert role="status" className={className}>
+      <MailCheck aria-hidden />
+      <AlertDescription>{message}</AlertDescription>
+    </Alert>
+  )
+}
+
+export function SubmitButton({ submitting, children }: { submitting: boolean; children: ReactNode }) {
+  return (
+    <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+      {submitting && <Loader2 className="animate-spin" aria-hidden />}
+      {children}
+    </Button>
   )
 }
